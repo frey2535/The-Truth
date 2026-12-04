@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { IS_IOS_APP } from "@/lib/iosBuild";
 import { useNavigate, Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { Button } from "@/components/ui/button";
@@ -129,13 +130,15 @@ export default function Home() {
               Open John 8
             </Link>
           )}
-          <Link
-            to="/install"
-            className="inline-flex items-center gap-1.5 text-xs text-[#5b5142] hover:underline"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Install on a phone or computer
-          </Link>
+          {!IS_IOS_APP && (
+            <Link
+              to="/install"
+              className="inline-flex items-center gap-1.5 text-xs text-[#5b5142] hover:underline"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Install on a phone or computer
+            </Link>
+          )}
         </div>
         {busy && (
           <p className="text-[#8a7f6f] text-xs mt-3">

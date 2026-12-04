@@ -48,3 +48,9 @@ android/*.jks
 android/keystore.properties
 *.aab
 *.apk
+
+# iOS build output and signing artifacts
+/dist-ios/
+*.ipa
+*.xcarchive
+*.mobileprovision

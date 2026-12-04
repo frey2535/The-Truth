@@ -1,3 +1,4 @@
+import { IS_IOS_APP } from "@/lib/iosBuild";
 import { isLocalInstallOrigin, isPublishedOrigin } from "@/lib/appOrigin";
 import { displayLooksInstalled, launchedFromAndroidApp } from "@/lib/installDisplay";
 import { publicUrl } from "@/lib/publicUrl";
@@ -56,7 +57,7 @@ export async function applyAppUpdate() {
 }
 
 export function registerServiceWorker() {
-  if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+  if (IS_IOS_APP || typeof window === "undefined" || !("serviceWorker" in navigator)) return;
 
   const boot = async () => {
     await clearForeignCaches();
@@ -105,7 +106,7 @@ export { displayLooksInstalled, launchedFromAndroidApp } from "@/lib/installDisp
 export function isStandaloneDisplay() {
   if (typeof window === "undefined") return false;
   const referrer = typeof document !== "undefined" ? document.referrer : "";
-  return displayLooksInstalled() || launchedFromAndroidApp(referrer);
+  return IS_IOS_APP || displayLooksInstalled() || launchedFromAndroidApp(referrer);
 }
 
 export function getInstallKind() {
@@ -169,7 +170,7 @@ function setDeferredInstall(event) {
 
 /** Capture Chrome's install event as soon as the module loads — before React mounts. */
 export function listenForInstallPrompt() {
-  if (typeof window === "undefined" || window.__truthInstallListening) return;
+  if (IS_IOS_APP || typeof window === "undefined" || window.__truthInstallListening) return;
   window.__truthInstallListening = true;
   window.addEventListener("beforeinstallprompt", (event) => {
     event.preventDefault();
