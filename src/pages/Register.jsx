@@ -8,6 +8,7 @@ import { UserPlus, Mail, Lock, Loader2 } from "lucide-react";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import AuthLayout from "@/components/AuthLayout";
 import GoogleIcon from "@/components/GoogleIcon";
+import { IS_IOS_APP } from "@/lib/iosBuild";
 import { toast } from "@/components/ui/use-toast";
 import { safeReturnTo } from "@/lib/authReturnTo";
 import { googleSignInOriginHint, resolveGoogleClientId } from "@/lib/googleIdentity";
@@ -243,34 +244,38 @@ export default function Register() {
         </Button>
       </form>
 
-      <div className="relative my-6">
-        <div className="absolute inset-0 flex items-center">
-          <div className="w-full border-t border-border" />
-        </div>
-        <div className="relative flex justify-center text-xs uppercase">
-          <span className="bg-card px-3 text-muted-foreground">or</span>
-        </div>
-      </div>
+      {!IS_IOS_APP && (
+        <>
+          <div className="relative my-6">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-border" />
+            </div>
+            <div className="relative flex justify-center text-xs uppercase">
+              <span className="bg-card px-3 text-muted-foreground">or</span>
+            </div>
+          </div>
 
-      <Button
-        type="button"
-        variant="outline"
-        className="w-full h-12 text-sm font-medium"
-        onClick={handleGoogle}
-        disabled={loading || !googleReady}
-      >
-        {loading ? (
-          <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-        ) : (
-          <GoogleIcon className="w-5 h-5 mr-2" />
-        )}
-        Continue with Google
-      </Button>
-      {googleReady ? null : (
-        <p className="text-xs text-muted-foreground mt-3">
-          Google is not connected on this copy yet. Create an email account on this device, or ask
-          the platform owner to connect Google sign-in.
-        </p>
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full h-12 text-sm font-medium"
+            onClick={handleGoogle}
+            disabled={loading || !googleReady}
+          >
+            {loading ? (
+              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            ) : (
+              <GoogleIcon className="w-5 h-5 mr-2" />
+            )}
+            Continue with Google
+          </Button>
+          {googleReady ? null : (
+            <p className="text-xs text-muted-foreground mt-3">
+              Google is not connected on this copy yet. Create an email account on this device, or ask
+              the platform owner to connect Google sign-in.
+            </p>
+          )}
+        </>
       )}
     </AuthLayout>
   );
