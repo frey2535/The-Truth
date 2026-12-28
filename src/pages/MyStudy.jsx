@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import CopyTextButton from "@/components/CopyTextButton";
@@ -10,7 +10,7 @@ import { BookMarked, BookOpenText, Highlighter, Loader2, Star, StickyNote } from
 import { MAJOR_STUDY_TOPICS } from "@/data/majorStudyTopics";
 import { libraryHref } from "@/lib/libraryLinks";
 import { downloadText, notebookItemText, printText } from "@/lib/notebookExport";
-import { runStudyResearch, warmStudyCorpus } from "@/lib/studyPlanResearch";
+import { runStudyResearch } from "@/lib/studyPlanResearch";
 
 const TABS = [
   { id: "plans", label: "Study plans", icon: BookMarked },
@@ -28,8 +28,9 @@ export default function MyStudy() {
   const [favorites, setFavorites] = useState([]);
   const [topicFilter, setTopicFilter] = useState("all");
   const [newTopic, setNewTopic] = useState("");
-  const [savingPlan, setSavingPlan] = useState(false);
-  const [creatingMajor, setCreatingMajor] = useState("");
+  const [creatingPlan, setCreatingPlan] = useState("");
+  const [planError, setPlanError] = useState(null);
+  const creatingRef = useRef(false);
 
   async function load() {
     const [p, n, h, f] = await Promise.all([
@@ -46,7 +47,6 @@ export default function MyStudy() {
 
   useEffect(() => {
     load();
-    warmStudyCorpus();
   }, []);
 
   const topics = useMemo(() => {
@@ -87,19 +87,35 @@ export default function MyStudy() {
     return created;
   }
 
-  async function createAllMajorPlans() {
-    if (creatingMajor) return;
-    setCreatingMajor("all");
+  async function createWithFeedback(action, create) {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
+    setCreatingPlan(action);
+    setPlanError(null);
     try {
+      await create();
+    } catch (error) {
+      setPlanError({ action, message: error?.message || "Try again." });
+      await load();
+    } finally {
+      creatingRef.current = false;
+      setCreatingPlan("");
+    }
+  }
+
+  function createAllMajorPlans() {
+    return createWithFeedback("all", async () => {
       for (const topicDef of MAJOR_STUDY_TOPICS) {
         await createMajorPlan(topicDef);
-        // Let React paint between plan creates.
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
       await load();
-    } finally {
-      setCreatingMajor("");
-    }
+    });
+  }
+
+  function planErrorFor(action) {
+    if (planError?.action !== action) return null;
+    return <p role="alert" className="mt-2 text-sm text-[#7a2e2e]">Could not create the plan. {planError.message}</p>;
   }
 
   function exportTab() {
@@ -227,17 +243,18 @@ export default function MyStudy() {
               <button
                 type="button"
                 onClick={createAllMajorPlans}
-                disabled={Boolean(creatingMajor)}
+                disabled={Boolean(creatingPlan)}
                 className="truth-btn-sm h-10 px-4 shrink-0"
               >
-                {creatingMajor === "all" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                {creatingPlan === "all" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
                 Create all {MAJOR_STUDY_TOPICS.length}
               </button>
             </div>
+            {planErrorFor("all")}
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               {MAJOR_STUDY_TOPICS.map((topicDef, index) => {
                 const existing = plans.find((plan) => plan.major_topic_id === topicDef.id || plan.topic === topicDef.title);
-                const creating = creatingMajor === topicDef.id;
+                const creating = creatingPlan === topicDef.id;
                 return (
                   <article key={topicDef.id} className="rounded-xl border border-[#e8ddc7] bg-[#fffdf8] p-3">
                     <div className="flex items-start gap-3">
@@ -249,21 +266,14 @@ export default function MyStudy() {
                         <p className="mt-1 text-xs leading-relaxed text-[#6b6155]">{topicDef.description}</p>
                         <button
                           type="button"
-                          disabled={Boolean(creatingMajor)}
-                          onClick={async () => {
-                            setCreatingMajor(topicDef.id);
-                            try {
-                              await createMajorPlan(topicDef, { open: true });
-                              await load();
-                            } finally {
-                              setCreatingMajor("");
-                            }
-                          }}
+                          disabled={Boolean(creatingPlan)}
+                          onClick={() => createWithFeedback(topicDef.id, () => createMajorPlan(topicDef, { open: true }))}
                           className="mt-3 inline-flex items-center gap-1.5 text-sm text-[#7a2e2e] hover:underline disabled:opacity-60"
                         >
                           {creating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                          {existing ? "Open plan" : "Create plan"}
+                          {creating ? "Opening plan…" : existing ? "Open plan" : "Create plan"}
                         </button>
+                        {planErrorFor(topicDef.id)}
                       </div>
                     </div>
                   </article>
@@ -272,19 +282,19 @@ export default function MyStudy() {
             </div>
           </section>
           <form
-            onSubmit={async (e) => {
+            onSubmit={(e) => {
               e.preventDefault();
               const topic = newTopic.trim();
-              if (!topic || savingPlan) return;
-              setSavingPlan(true);
-              try {
+              if (!topic) {
+                setPlanError({ action: "custom", message: "Enter a topic or question." });
+                return;
+              }
+              void createWithFeedback("custom", async () => {
                 const created = await base44.entities.StudyPlan.create({ topic, study_query: topic, status: "researching" });
                 setNewTopic("");
                 navigate(`/plan/${created.id}`);
                 runStudyResearch(created, topic);
-              } finally {
-                setSavingPlan(false);
-              }
+              });
             }}
             className="flex flex-col sm:flex-row gap-2"
           >
@@ -294,10 +304,11 @@ export default function MyStudy() {
               placeholder="Start a study plan (topic or question)"
               className="flex-1 h-10 rounded-lg border border-[#e8ddc7] bg-white px-3 text-sm"
             />
-            <button type="submit" disabled={savingPlan} className="truth-btn-sm h-10 px-4">
-              Save plan
+            <button type="submit" disabled={Boolean(creatingPlan)} className="truth-btn-sm h-10 px-4">
+              {creatingPlan === "custom" ? "Saving plan…" : "Save plan"}
             </button>
           </form>
+          {planErrorFor("custom")}
           {plans.length ? (
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {plans.map((p) => (

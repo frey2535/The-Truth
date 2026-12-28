@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { createServer } from "vite";
 import { candidateIndexes, indexCorpusRows } from "../src/lib/corpusIndex.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -23,7 +24,7 @@ assert.match(planView, /setInterval\(loadAll, 1200\)/);
 
 const myStudy = readFileSync(join(root, "src/pages/MyStudy.jsx"), "utf8");
 assert.match(myStudy, /from "@\/lib\/studyPlanResearch"/);
-assert.match(myStudy, /warmStudyCorpus/);
+assert.match(myStudy, /createWithFeedback/);
 assert.match(myStudy, /MAJOR_STUDY_TOPICS/);
 assert.match(myStudy, /from "@\/data\/majorStudyTopics"/);
 assert.match(myStudy, /Loader2/);
@@ -40,7 +41,8 @@ assert.match(localFunctions, /STUDY_SCRIPTURE_SOURCES/);
 assert.match(localFunctions, /STUDY_EXTENDED_SOURCES/);
 assert.match(localFunctions, /scriptureFound/);
 assert.match(localFunctions, /extendedFound/);
-assert.match(localFunctions, /save:\s*false/);
+assert.match(localFunctions, /StudyVerse\.replaceForPlan/);
+assert.match(planView, /StudyVerse\.listForPlan/);
 
 const rows = [
   { text: "For God so loved the world", source: "canon", reference: "John 3:16" },
@@ -99,5 +101,47 @@ assert.equal(order[0], "start:a");
 assert.equal(order[1], "start:b");
 assert.ok(order.indexOf("start:c") > order.indexOf("start:b"));
 assert.ok(order.includes("end:a") && order.includes("end:b") && order.includes("end:c"));
+
+// Exercise the same storage API as the Notebook with an older localStorage plan.
+const entries = new Map();
+globalThis.window = {
+  addEventListener() {},
+  localStorage: {
+    getItem: (key) => entries.get(key) ?? null,
+    setItem: (key, value) => entries.set(key, String(value)),
+    removeItem: (key) => entries.delete(key),
+  },
+};
+const app = await createServer({
+  configFile: false,
+  optimizeDeps: { noDiscovery: true, include: [] },
+  resolve: { alias: { "@": join(root, "src") } },
+  server: { middlewareMode: true, hmr: false, watch: null },
+  appType: "custom",
+});
+try {
+  const { localEntities: entities } = await app.ssrLoadModule("/src/api/localEntities.js");
+  const plan = await entities.StudyPlan.create({ topic: "Forgiveness", status: "researching" });
+  await entities.StudyVerse.create({ plan_id: plan.id, reference: "Old passage", chronological_order: 1 });
+  const otherPlan = await entities.StudyPlan.create({ topic: "Prayer" });
+  await entities.StudyVerse.create({ plan_id: otherPlan.id, reference: "Unrelated passage", chronological_order: 1 });
+
+  assert.equal((await entities.StudyVerse.listForPlan(plan.id))[0].reference, "Old passage");
+  const replacements = [
+    { reference: "Matthew 6:14", chronological_order: 1 },
+    { reference: "Ephesians 4:32", chronological_order: 2 },
+  ];
+  await entities.StudyVerse.replaceForPlan(plan.id, replacements);
+  await entities.StudyVerse.replaceForPlan(plan.id, replacements);
+  assert.deepEqual(
+    (await entities.StudyVerse.listForPlan(plan.id)).map((row) => row.reference),
+    ["Matthew 6:14", "Ephesians 4:32"],
+    "the saved passages survive a fresh database read and retry does not duplicate them",
+  );
+  assert.equal((await entities.StudyVerse.listForPlan(otherPlan.id))[0].reference, "Unrelated passage");
+} finally {
+  await app.close();
+  delete globalThis.window;
+}
 
 console.log("study-plan-research: ok");
