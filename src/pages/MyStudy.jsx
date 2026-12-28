@@ -236,8 +236,7 @@ export default function MyStudy() {
                   Top {MAJOR_STUDY_TOPICS.length} in-depth biblical study plans
                 </h2>
                 <p className="mt-1 text-sm text-[#5b5142] max-w-2xl">
-                  Create detailed plans over major biblical topics. Each plan searches all stored texts and records
-                  with expanded topic terms, then lists every matching passage for study.
+                  Read key Bible verses on each topic, followed by related passages and supporting texts.
                 </p>
               </div>
               <button
