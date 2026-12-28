@@ -108,16 +108,6 @@ function studyVerseRecords(verses, planId, ownerId, orderStart = 0) {
     .filter((v) => v.reference && v.text);
 }
 
-async function writeStudyVerses(rows) {
-  // Defer localStorage saves until the whole batch is in memory — stringify is the slow part.
-  const WRITE_CHUNK = 1000;
-  for (let i = 0; i < rows.length; i += WRITE_CHUNK) {
-    await localEntities.StudyVerse.bulkCreate(rows.slice(i, i + WRITE_CHUNK), { save: false });
-    await yieldToBrowser();
-  }
-  if (rows.length) await localEntities.StudyVerse.persist();
-}
-
 function studySummary(topic, verses, { partial = false } = {}) {
   const bySource = verses.reduce((counts, row) => {
     const key = row.source || "stored text";
@@ -143,11 +133,9 @@ async function research_topic({ topic, plan_id }) {
   const ownerId = plan?.created_by_id || "";
   const queries = studyTopicQueries(t);
 
-  let scriptureFound;
-  let extendedFound;
   try {
-    // Phase 1: King James + Apocrypha first so the plan becomes useful quickly.
-    scriptureFound = await searchCorpusMany(queries, {
+    // Save scripture hits first so the plan is useful while the extended corpus loads.
+    const scriptureFound = await searchCorpusMany(queries, {
       limit: Infinity,
       sources: STUDY_SCRIPTURE_SOURCES,
       mustHitAll: false,
@@ -156,9 +144,8 @@ async function research_topic({ topic, plan_id }) {
     });
     const scriptureVerses = matchesToResearchVerses(scriptureFound.matches);
     if (scriptureVerses.length) {
-      await writeStudyVerses(studyVerseRecords(scriptureVerses, planId, ownerId));
+      await localEntities.StudyVerse.replaceForPlan(planId, studyVerseRecords(scriptureVerses, planId, ownerId));
       await localEntities.StudyPlan.update(planId, {
-        status: "researching",
         verse_count: scriptureVerses.length,
         description: studySummary(t, scriptureVerses, { partial: true }),
         derivatives: (scriptureFound.forms || []).join(", "),
@@ -166,50 +153,39 @@ async function research_topic({ topic, plan_id }) {
       await yieldToBrowser();
     }
 
-    // Phase 2: remaining stored manuscripts and records.
-    extendedFound = await searchCorpusMany(queries, {
+    const extendedFound = await searchCorpusMany(queries, {
       limit: Infinity,
       sources: STUDY_EXTENDED_SOURCES,
       mustHitAll: false,
       clipLong: true,
     });
+    const merged = uniqueMatchRows([...(scriptureFound.matches || []), ...(extendedFound.matches || [])]);
+    const verses = matchesToResearchVerses(merged);
+    const derivatives = [...new Set([...(scriptureFound.forms || []), ...(extendedFound.forms || [])])];
+
+    if (!verses.length) {
+      await localEntities.StudyPlan.update(planId, {
+        status: "failed",
+        description: `No stored Bible verse, manuscript passage, public record, or in-app archive text contains “${t}”. Try a different word or spelling.`,
+      });
+      return fail("No matching passages were found in the texts.");
+    }
+
+    await localEntities.StudyVerse.replaceForPlan(planId, studyVerseRecords(verses, planId, ownerId));
+    const summary = studySummary(t, verses);
+    await localEntities.StudyPlan.update(planId, {
+      status: "complete",
+      verse_count: verses.length,
+      description: summary,
+      derivatives: derivatives.join(", "),
+    });
+
+    return { verses, summary, derivatives };
   } catch (error) {
-    await localEntities.StudyPlan.update(planId, {
-      status: "failed",
-      description: error.message,
-    });
-    return fail(error.message);
+    const message = error?.message || "The plan could not be researched. Try again.";
+    await localEntities.StudyPlan.update(planId, { status: "failed", description: message }).catch(() => {});
+    return fail(message);
   }
-
-  const merged = uniqueMatchRows([...(scriptureFound?.matches || []), ...(extendedFound?.matches || [])]);
-  const verses = matchesToResearchVerses(merged);
-  const derivatives = [...new Set([...(scriptureFound?.forms || []), ...(extendedFound?.forms || [])])];
-
-  if (!verses.length) {
-    await localEntities.StudyPlan.update(planId, {
-      status: "failed",
-      description: `No stored Bible verse, manuscript passage, public record, or in-app archive text contains “${t}”. Try a different word or spelling.`,
-    });
-    return fail("No matching passages were found in the texts.");
-  }
-
-  const already = scriptureFound?.matches?.length
-    ? new Set((scriptureFound.matches || []).map(passageKey))
-    : new Set();
-  const extra = matchesToResearchVerses(merged.filter((row) => !already.has(passageKey(row))));
-  if (extra.length) {
-    await writeStudyVerses(studyVerseRecords(extra, planId, ownerId, already.size));
-  }
-
-  const summary = studySummary(t, verses);
-  await localEntities.StudyPlan.update(planId, {
-    status: "complete",
-    verse_count: verses.length,
-    description: summary,
-    derivatives: derivatives.join(", "),
-  });
-
-  return { verses, summary, derivatives };
 }
 
 async function investigate_claim({ query }) {

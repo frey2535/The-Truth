@@ -17,7 +17,9 @@ export default function StudyPlanView() {
   const [verses, setVerses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [passageError, setPassageError] = useState("");
   const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState("");
   const [shown, setShown] = useState(PAGE_SIZE);
 
   async function loadAll() {
@@ -28,8 +30,13 @@ export default function StudyPlanView() {
         return;
       }
       setPlan(p);
-      const v = await base44.entities.StudyVerse.filter({ plan_id: id }, "chronological_order");
-      setVerses(v || []);
+      try {
+        const v = await base44.entities.StudyVerse.listForPlan(id);
+        setVerses(v || []);
+        setPassageError("");
+      } catch {
+        setPassageError("The plan opened, but its saved passages could not be loaded.");
+      }
     } catch {
       setNotFound(true);
     } finally {
@@ -38,12 +45,15 @@ export default function StudyPlanView() {
   }
 
   async function handleRetry() {
-    if (!plan) return;
+    if (!plan || retrying) return;
     setRetrying(true);
+    setRetryError("");
     try {
       await base44.entities.StudyPlan.update(id, { status: "researching" });
       setPlan({ ...plan, status: "researching" });
       runStudyResearch(plan, plan.study_query || plan.topic);
+    } catch (error) {
+      setRetryError(error?.message || "Could not restart research. Try again.");
     } finally {
       setRetrying(false);
     }
@@ -51,17 +61,21 @@ export default function StudyPlanView() {
 
   useEffect(() => {
     setShown(PAGE_SIZE);
+    setVerses([]);
+    setPassageError("");
+    setRetryError("");
     setLoading(true);
     setNotFound(false);
     loadAll();
   }, [id]);
 
   useEffect(() => {
-    if (plan?.status !== "researching") return;
+    if (plan?.id !== id || plan.status !== "researching") return;
+    void runStudyResearch(plan);
     // Scripture hits land first; poll quickly so the plan fills while extended texts finish.
     const t = setInterval(loadAll, 1200);
     return () => clearInterval(t);
-  }, [plan?.status]);
+  }, [id, plan?.id, plan?.status]);
 
   if (loading)
     return (
@@ -170,8 +184,20 @@ export default function StudyPlanView() {
           <Loader2 className="w-4 h-4 animate-spin" /> Searching the texts… first search may take a moment while the books load.
         </div>
       )}
-      {plan.status === "complete" && verses.length === 0 && (
-        <p className="text-[#8a7f6f] py-12 text-center">No passages were found for this topic.</p>
+      {retryError && <p role="alert" className="mb-6 text-[#7a2e2e]">{retryError}</p>}
+      {passageError && (
+        <div role="alert" className="mb-6 text-[#7a2e2e]">
+          <p>{passageError}</p>
+          <button type="button" className="truth-btn-sm mt-2" onClick={loadAll}>Reload passages</button>
+        </div>
+      )}
+      {!passageError && plan.status === "complete" && verses.length === 0 && (
+        <div className="py-12 text-center text-[#8a7f6f]">
+          <p>{plan.verse_count > 0 ? "This plan is missing its saved passages." : "No passages were found for this topic."}</p>
+          {plan.verse_count > 0 && (
+            <button type="button" className="truth-btn-sm mt-4" onClick={handleRetry} disabled={retrying}>Rebuild plan</button>
+          )}
+        </div>
       )}
       {plan.status === "failed" && (
         <div className="text-center py-12">

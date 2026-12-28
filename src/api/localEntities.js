@@ -1,6 +1,7 @@
 import { persistableMessages } from "@/lib/assistantSafety";
 import { requireUser } from "./localAuth";
 import { httpError, loadDb, newId, publicUser, saveDb } from "./localDb";
+import { deleteStudyPassages, readStudyPassages, saveStudyPassages } from "./studyPassageStore";
 import { LEARN_SEED } from "@/data/seedLearn";
 
 function sanitizeEntityData(name, data) {
@@ -173,6 +174,9 @@ function createEntityApi(name) {
       }
       db.entities[name].splice(idx, 1);
       saveDb(db);
+      if (name === "StudyPlan" && typeof indexedDB !== "undefined") {
+        await deleteStudyPassages(id).catch(() => {});
+      }
       return { ok: true };
     },
 
@@ -243,6 +247,42 @@ function createEntityApi(name) {
 }
 
 export const localEntities = Object.fromEntries(ENTITY_NAMES.map((name) => [name, createEntityApi(name)]));
+
+// Read older plans from the original database. Generated passages use IndexedDB so long
+// plans do not fill the localStorage database shared by accounts and Notebook entries.
+localEntities.StudyVerse.listForPlan = async (id) => {
+  await localEntities.StudyPlan.get(id);
+  if (typeof indexedDB !== "undefined") {
+    const passages = await readStudyPassages(id);
+    if (passages) return passages;
+  }
+  return localEntities.StudyVerse.filter({ plan_id: id }, "chronological_order", undefined);
+};
+
+localEntities.StudyVerse.replaceForPlan = async (id, passages) => {
+  const plan = await localEntities.StudyPlan.get(id);
+  const rows = passages.map((passage) => ({
+    ...passage,
+    id: newId("studyverse"),
+    plan_id: id,
+    owner_id: plan.created_by_id,
+  }));
+  if (typeof indexedDB !== "undefined") {
+    await saveStudyPassages(id, rows);
+    if (!loadDb().entities.StudyPlan.some((item) => item.id === id)) {
+      await deleteStudyPassages(id);
+      throw httpError("StudyPlan not found", 404);
+    }
+    return;
+  }
+  const { db } = requireUser();
+  db.entities.StudyVerse = [
+    ...db.entities.StudyVerse.filter((row) => row.plan_id !== id),
+    ...rows,
+  ];
+  saveDb(db);
+};
+
 
 export function seedIfNeeded() {
   try {

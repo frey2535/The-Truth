@@ -58,8 +58,11 @@ export function saveDb(db) {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(DB_KEY, JSON.stringify(db));
-  } catch {
-    throw httpError("Could not save data in this browser. Clear site data for localhost and try again.");
+  } catch (error) {
+    if (error?.name === "QuotaExceededError") {
+      throw httpError("This browser’s site storage is full. Export Notebook entries before removing any to free space.");
+    }
+    throw httpError("This browser could not save data. Check that site storage is enabled.");
   }
 }
 
