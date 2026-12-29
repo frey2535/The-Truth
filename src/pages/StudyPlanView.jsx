@@ -1,11 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { Button } from "@/components/ui/button";
 import { ArrowLeft, Loader2, FlaskConical } from "lucide-react";
 import NotebookItemActions from "@/components/NotebookItemActions";
 import VerseCard from "@/components/study/VerseCard";
-import { SOURCE_LABEL } from "@/lib/localCorpusSearch";
 import { runStudyResearch } from "@/lib/studyPlanResearch";
 
 const PAGE_SIZE = 40;
@@ -21,6 +20,7 @@ export default function StudyPlanView() {
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState("");
   const [shown, setShown] = useState(PAGE_SIZE);
+  const recoveredPlans = useRef(new Set());
 
   async function loadAll() {
     try {
@@ -29,7 +29,6 @@ export default function StudyPlanView() {
         setNotFound(true);
         return;
       }
-      setPlan(p);
       try {
         const v = await base44.entities.StudyVerse.listForPlan(id);
         setVerses(v || []);
@@ -37,6 +36,7 @@ export default function StudyPlanView() {
       } catch {
         setPassageError("The plan opened, but its saved passages could not be loaded.");
       }
+      setPlan(p);
     } catch {
       setNotFound(true);
     } finally {
@@ -77,6 +77,13 @@ export default function StudyPlanView() {
     return () => clearInterval(t);
   }, [id, plan?.id, plan?.status]);
 
+  useEffect(() => {
+    if (loading || passageError || plan?.id !== id || plan.status !== "complete" || !plan.verse_count || verses.length) return;
+    if (recoveredPlans.current.has(id)) return;
+    recoveredPlans.current.add(id);
+    void handleRetry();
+  }, [id, loading, passageError, plan, verses.length]);
+
   if (loading)
     return (
       <div className="flex justify-center py-24">
@@ -88,40 +95,34 @@ export default function StudyPlanView() {
     return (
       <div className="text-center py-24">
         <p className="font-display text-2xl text-[#2b2620] mb-4">Study plan not found.</p>
-        <Link to="/">
+        <Link to="/notebook">
           <Button>Back to study plans</Button>
         </Link>
       </div>
     );
 
-  const sourceCounts = verses.reduce((counts, verse) => {
-    const label = SOURCE_LABEL[verse.source] || verse.source || "stored text";
-    counts[label] = (counts[label] || 0) + 1;
-    return counts;
-  }, {});
-  const visible = verses.length > shown ? verses.slice(0, shown) : verses;
+  const ordered = [
+    ...verses.filter((verse) => verse.source === "canon"),
+    ...verses.filter((verse) => verse.source !== "canon"),
+  ];
+  const visible = ordered.slice(0, shown);
   const planExportBody = () =>
-    [plan.description, ...verses.map((v) => `${v.reference || ""}\n${v.text || ""}`)]
+    ordered.map((v) => `${v.reference || ""}\n${v.text || ""}`)
       .filter(Boolean)
       .join("\n\n");
 
   return (
     <div>
-      <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-[#8a7f6f] hover:text-[#2b2620] mb-4">
+      <Link to="/notebook" className="inline-flex items-center gap-1.5 text-sm text-[#8a7f6f] hover:text-[#2b2620] mb-4">
         <ArrowLeft className="w-4 h-4" /> All study plans
       </Link>
       <header className="mb-8">
         <h1 className="font-display text-4xl text-[#2b2620] capitalize mb-2">{plan.topic}</h1>
-        {plan.description && (
-          <p className="text-[#5b5142] max-w-3xl leading-relaxed">{plan.description}</p>
-        )}
         <div className="flex flex-wrap items-center gap-4 mt-3 text-sm text-[#8a7f6f]">
           <span>
             {verses.length} passage{verses.length === 1 ? "" : "s"}
             {shown < verses.length ? ` · showing ${shown}` : ""}
           </span>
-          <span>·</span>
-          <span>Bible passages first, then other stored texts and records</span>
           <NotebookItemActions
             kind="Study plan"
             item={plan}
@@ -144,40 +145,12 @@ export default function StudyPlanView() {
             }}
           />
         </div>
-        {plan.derivatives && (
-          <div className="mt-4">
-            <p className="text-xs uppercase tracking-wider text-[#b08d3c] mb-2">Word forms searched</p>
-            <div className="flex flex-wrap gap-2">
-              {plan.derivatives
-                .split(",")
-                .map((d) => d.trim())
-                .filter(Boolean)
-                .map((d, i) => (
-                  <span
-                    key={i}
-                    className="px-2.5 py-1 rounded-full bg-[#f3e9c8]/60 border border-[#e8ddc7] text-sm text-[#5b5142] font-display"
-                  >
-                    {d}
-                  </span>
-                ))}
-            </div>
-          </div>
+        {plan.status === "complete" && plan.derivatives && verses.length > 0 && (
+          <button type="button" className="truth-btn-sm mt-3" onClick={handleRetry} disabled={retrying}>
+            Rebuild plan
+          </button>
         )}
       </header>
-
-      {verses.length > 0 && (
-        <section className="mb-6 rounded-2xl border border-[#e8ddc7] bg-white/70 p-4">
-          <h2 className="font-display text-xl text-[#2b2620] mb-2">How to study this topic</h2>
-          <ol className="list-decimal pl-5 text-sm text-[#5b5142] space-y-1">
-            <li>Read every passage below, not only the first few matches.</li>
-            <li>Open “Read in context” on any verse or document before making a doctrine or history conclusion.</li>
-            <li>Keep Holy Bible scripture first; then compare Apocrypha, manuscripts, historians, and public records as witnesses.</li>
-          </ol>
-          <p className="mt-3 text-xs text-[#8a7f6f]">
-            Sources in this plan: {Object.entries(sourceCounts).map(([source, count]) => `${count} ${source}`).join(" · ")}
-          </p>
-        </section>
-      )}
 
       {plan.status === "researching" && (
         <div className="flex items-center gap-2 text-[#b08d3c] mb-6">
@@ -212,7 +185,14 @@ export default function StudyPlanView() {
 
       <div className="bg-white/60 rounded-2xl border border-[#e8ddc7] px-5 sm:px-8">
         {visible.map((v, i) => (
-          <VerseCard key={v.id || i} verse={v} index={i} topic={plan.topic} />
+          <React.Fragment key={v.id || i}>
+            {(i === 0 || (v.source !== "canon" && visible[i - 1]?.source === "canon")) && (
+              <h2 className="font-display text-2xl text-[#2b2620] pt-5">
+                {v.source === "canon" ? "Scripture passages" : "Supporting texts and records"}
+              </h2>
+            )}
+            <VerseCard verse={v} index={i} topic={plan.topic} />
+          </React.Fragment>
         ))}
         {shown < verses.length ? (
           <div className="py-6 text-center">

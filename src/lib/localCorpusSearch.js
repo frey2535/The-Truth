@@ -633,30 +633,35 @@ export async function searchCorpus(topic, { limit = Infinity, sources, contentWo
   });
 }
 
-export async function findReferencedPassages(question) {
+/** @param {string} question @param {{ sources?: string[] }} [options] */
+export async function findReferencedPassages(question, { sources } = {}) {
   const refs = extractReferencesFromQuestion(question);
   if (!refs.length) return [];
-  const corpus = await loadCorpus();
-  const found = [];
+  const corpus = sourcesAreScriptureOnly(sources) ? await loadScriptureCorpus() : await loadCorpus();
+  const matches = refs.map(() => []);
+  const refsByChapter = new Map();
+  for (const [index, ref] of refs.entries()) {
+    const key = String(Number(ref.chapter));
+    const group = refsByChapter.get(key) || [];
+    group.push({ ref, index });
+    refsByChapter.set(key, group);
+  }
   let n = 0;
-  for (const ref of refs) {
-    for (const row of corpus) {
-      n += 1;
-      if (n % SCAN_YIELD_EVERY === 0) await yieldToBrowser();
-      const parsed = String(row.reference || "").match(
-        /^((?:\d+\s+)?[A-Za-z][A-Za-z'.]+(?:\s+(?:of\s+)?[A-Za-z][A-Za-z'.]+){0,3})\s+(\d+)(?::(\d+))?/
-      );
-      if (!parsed) continue;
+  for (const row of corpus) {
+    if (++n % SCAN_YIELD_EVERY === 0) await yieldToBrowser();
+    if (sources && !sources.includes(row.source)) continue;
+    const parsed = String(row.reference || "").match(
+      /^((?:\d+\s+)?[A-Za-z][A-Za-z'.]+(?:\s+(?:of\s+)?[A-Za-z][A-Za-z'.]+){0,3})\s+(\d+)(?::(\d+))?/
+    );
+    if (!parsed) continue;
+    const verse = Number(parsed[3] || 0);
+    for (const { ref, index } of refsByChapter.get(parsed[2]) || []) {
       if (!sameBookName(parsed[1], ref.book)) continue;
-      if (String(parsed[2]) !== String(ref.chapter)) continue;
-      const verse = Number(parsed[3] || 0);
-      const start = Number(ref.verse);
-      const end = Number(ref.endVerse || ref.verse);
-      if (verse && (verse < start || verse > end)) continue;
-      found.push({ ...row, score: 100, askedReference: ref.label });
+      if (verse && (verse < Number(ref.verse) || verse > Number(ref.endVerse || ref.verse))) continue;
+      matches[index].push({ ...row, score: 100, askedReference: ref.label });
     }
   }
-  return found;
+  return matches.flat();
 }
 
 export const SOURCE_LABEL = {
