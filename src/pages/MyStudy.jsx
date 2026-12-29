@@ -63,7 +63,6 @@ export default function MyStudy() {
   }
 
   async function removePlan(id) {
-    await base44.entities.StudyVerse.deleteMatching({ plan_id: id }).catch(() => {});
     await base44.entities.StudyPlan.delete(id);
     await load();
   }

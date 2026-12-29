@@ -138,7 +138,6 @@ export default function StudyPlanView() {
                 .trim() + "\n"
             }
             onDelete={async () => {
-              await base44.entities.StudyVerse.deleteMatching({ plan_id: id });
               await base44.entities.StudyPlan.delete(id);
               navigate("/notebook");
             }}

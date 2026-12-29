@@ -1,7 +1,15 @@
 import { persistableMessages } from "@/lib/assistantSafety";
 import { requireUser } from "./localAuth";
 import { httpError, loadDb, newId, publicUser, saveDb } from "./localDb";
-import { deleteStudyPassages, readStudyPassages, saveStudyPassages } from "./studyPassageStore";
+import {
+  changeStudyPlan,
+  createStudyPlan,
+  listStudyPlans,
+  migrateStudyPlans,
+  readStudyPassages,
+  readStudyPlan,
+  saveStudyPassages,
+} from "./studyPassageStore";
 import { LEARN_SEED } from "@/data/seedLearn";
 
 function sanitizeEntityData(name, data) {
@@ -173,10 +181,10 @@ function createEntityApi(name) {
         throw httpError("Forbidden", 403);
       }
       db.entities[name].splice(idx, 1);
-      saveDb(db);
-      if (name === "StudyPlan" && typeof indexedDB !== "undefined") {
-        await deleteStudyPassages(id).catch(() => {});
+      if (name === "StudyPlan") {
+        db.entities.StudyVerse = db.entities.StudyVerse.filter((row) => row.plan_id !== id);
       }
+      saveDb(db);
       return { ok: true };
     },
 
@@ -248,13 +256,105 @@ function createEntityApi(name) {
 
 export const localEntities = Object.fromEntries(ENTITY_NAMES.map((name) => [name, createEntityApi(name)]));
 
-// Read older plans from the original database. Generated passages use IndexedDB so long
-// plans do not fill the localStorage database shared by accounts and Notebook entries.
+let studyStorageReady;
+
+function ensureStudyStorage(db) {
+  if (!studyStorageReady) {
+    const plans = db.entities.StudyPlan.filter((plan) => typeof plan?.id === "string" && plan.id);
+    const ids = new Set(plans.map((plan) => plan.id));
+    studyStorageReady = migrateStudyPlans(plans, db.entities.StudyVerse).then((migrated) => {
+      if (!migrated || !ids.size) return;
+      // Prune only after IndexedDB commits. A blocked localStorage write
+      // leaves the original data intact and does not block Notebook.
+      const current = loadDb();
+      current.entities.StudyPlan = current.entities.StudyPlan.filter((plan) => !ids.has(plan.id));
+      current.entities.StudyVerse = current.entities.StudyVerse.filter((row) => !ids.has(row.plan_id));
+      try {
+        saveDb(current);
+      } catch {
+        /* Existing copies can remain in localStorage. */
+      }
+    }).catch((error) => {
+      studyStorageReady = undefined;
+      throw error;
+    });
+  }
+  return studyStorageReady;
+}
+
+function requireStudyPlan(record, user) {
+  if (!record || (user.role !== "admin" && record.created_by_id !== user.id)) {
+    throw httpError("StudyPlan not found", 404);
+  }
+  return record;
+}
+
+if (typeof indexedDB !== "undefined") {
+  Object.assign(localEntities.StudyPlan, {
+    async list(sort, limit, query) {
+      const { db, user } = requireUser();
+      await ensureStudyStorage(db);
+      const records = scopedList(db, user, "StudyPlan", await listStudyPlans());
+      const sorted = sortRecords(records.filter((row) => matchesQuery(row, query)), sort || "-created_date");
+      return typeof limit === "number" ? sorted.slice(0, limit) : sorted;
+    },
+
+    async get(id) {
+      const { db, user } = requireUser();
+      await ensureStudyStorage(db);
+      return requireStudyPlan(await readStudyPlan(id), user);
+    },
+
+    async create(data) {
+      const { db, user } = requireUser();
+      await ensureStudyStorage(db);
+      const now = new Date().toISOString();
+      const record = {
+        ...data,
+        id: newId("studyplan"),
+        created_date: now,
+        updated_date: now,
+        created_by_id: user.id,
+        created_by: user.email,
+      };
+      await createStudyPlan(record);
+      return record;
+    },
+
+    async update(id, patch) {
+      const { db, user } = requireUser();
+      await ensureStudyStorage(db);
+      return changeStudyPlan(id, (record) => {
+        const existing = requireStudyPlan(record, user);
+        return {
+          ...existing,
+          ...patch,
+          id,
+          created_date: existing.created_date,
+          created_by_id: existing.created_by_id,
+          updated_date: new Date().toISOString(),
+        };
+      });
+    },
+
+    async delete(id) {
+      const { db, user } = requireUser();
+      await ensureStudyStorage(db);
+      await changeStudyPlan(id, (record) => {
+        requireStudyPlan(record, user);
+        return null;
+      });
+      return { ok: true };
+    },
+  });
+}
+
 localEntities.StudyVerse.listForPlan = async (id) => {
   await localEntities.StudyPlan.get(id);
   if (typeof indexedDB !== "undefined") {
     const passages = await readStudyPassages(id);
-    if (passages) return passages;
+    const { db, user } = requireUser();
+    return sortRecords(scopedList(db, user, "StudyVerse", passages || []), "chronological_order");
   }
   return localEntities.StudyVerse.filter({ plan_id: id }, "chronological_order", undefined);
 };
@@ -268,11 +368,7 @@ localEntities.StudyVerse.replaceForPlan = async (id, passages) => {
     owner_id: plan.created_by_id,
   }));
   if (typeof indexedDB !== "undefined") {
-    await saveStudyPassages(id, rows);
-    if (!loadDb().entities.StudyPlan.some((item) => item.id === id)) {
-      await deleteStudyPassages(id);
-      throw httpError("StudyPlan not found", 404);
-    }
+    await saveStudyPassages(id, rows, () => httpError("StudyPlan not found", 404));
     return;
   }
   const { db } = requireUser();
