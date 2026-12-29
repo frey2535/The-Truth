@@ -4,6 +4,7 @@ import { prefetchCorpus } from "@/lib/localCorpusSearch";
 const MAX_PARALLEL = 2;
 let active = 0;
 const waiting = [];
+const pendingPlans = new Map();
 
 function yieldToUi() {
   return new Promise((resolve) => {
@@ -54,10 +55,14 @@ export function enqueueStudyResearch({ topic, plan_id }) {
 
 export function runStudyResearch(plan, query) {
   if (!plan?.id) return Promise.resolve();
-  return enqueueStudyResearch({
+  const pending = pendingPlans.get(plan.id);
+  if (pending) return pending;
+  const work = enqueueStudyResearch({
     topic: query || plan.study_query || plan.topic,
     plan_id: plan.id,
-  });
+  }).finally(() => pendingPlans.delete(plan.id));
+  pendingPlans.set(plan.id, work);
+  return work;
 }
 
 /** Start loading/indexing stored texts before the user creates a plan. */

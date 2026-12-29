@@ -8,6 +8,7 @@ import {
   saveDb,
   setSessionToken,
 } from "./localDb";
+import { clearStudyPassages } from "./studyPassageStore";
 import {
   googleLocalBounceUrl,
   requestGoogleProfile,
@@ -215,12 +216,14 @@ export const localAuth = {
     if (!user || user.is_guest || user.email === GUEST_EMAIL) {
       throw httpError("There is no named account on this device.");
     }
-    db.users = db.users.filter((entry) => entry.id !== user.id);
+    if (wipeStudyData && typeof indexedDB !== "undefined") await clearStudyPassages();
+    const current = loadDb();
+    current.users = current.users.filter((entry) => entry.id !== user.id);
     if (wipeStudyData) {
-      db.entities = emptyStudyEntities();
-      db.files = {};
+      current.entities = emptyStudyEntities();
+      current.files = {};
     }
-    saveDb(db);
+    saveDb(current);
     setSessionToken(null);
     ensureGuest();
     return { ok: true };
