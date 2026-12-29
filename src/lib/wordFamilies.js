@@ -156,6 +156,13 @@ const strongsIndex = (() => {
   return map;
 })();
 
+// Study plans use recorded forms instead of speculative suffix combinations.
+export function recordedWordForms(word) {
+  const seed = clean(word);
+  const known = strongsIndex.get(seed);
+  return [...new Set([seed, ...(known || [])])].filter(Boolean);
+}
+
 export function familyOf(word) {
   const seed = clean(word);
   if (!seed) return [];

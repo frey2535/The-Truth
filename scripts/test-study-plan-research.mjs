@@ -3,6 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { MAJOR_STUDY_TOPICS } from "../src/data/majorStudyTopics.js";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { createServer } from "vite";
@@ -44,6 +45,18 @@ assert.match(localFunctions, /scriptureFound/);
 assert.match(localFunctions, /extendedFound/);
 assert.match(localFunctions, /StudyVerse\.replaceForPlan/);
 assert.match(planView, /StudyVerse\.listForPlan/);
+assert.doesNotMatch(planView, /Word forms searched/);
+
+for (const topic of MAJOR_STUDY_TOPICS) {
+  for (const passage of topic.keyPassages.split("; ")) {
+    const [, book, chapter, start, end = start] = passage.match(/^(.+) (\d+):(\d+)(?:-(\d+))?$/);
+    const sourceBook = JSON.parse(readFileSync(join(root, "public/corpus/bible", `${book.replaceAll(" ", "")}.json`), "utf8"));
+    const verses = sourceBook.chapters.find((row) => String(row.chapter) === chapter)?.verses || [];
+    for (let i = Number(start); i <= Number(end); i++) {
+      assert.ok(verses.some((row) => Number(row.verse) === i && row.text), `${topic.title}: ${book} ${chapter}:${i}`);
+    }
+  }
+}
 
 const rows = [
   { text: "For God so loved the world", source: "canon", reference: "John 3:16" },
@@ -121,6 +134,7 @@ const createTestServer = () => createServer({
   appType: "custom",
 });
 const app = await createTestServer();
+const originalFetch = globalThis.fetch;
 try {
   const { localEntities: entities } = await app.ssrLoadModule("/src/api/localEntities.js");
   const plan = await entities.StudyPlan.create({ topic: "Forgiveness", status: "researching" });
@@ -141,7 +155,42 @@ try {
     "the saved passages survive a fresh database read and retry does not duplicate them",
   );
   assert.equal((await entities.StudyVerse.listForPlan(otherPlan.id))[0].reference, "Unrelated passage");
+
+  // Use stored text for the cited passage and a broad-keyword false positive.
+  globalThis.fetch = async (url) => {
+    const name = decodeURIComponent(String(url)).split("/").at(-1);
+    if (!["Acts.json", "1Kings.json", "Matthew.json"].includes(name)) return new Response(null, { status: 404 });
+    return new Response(readFileSync(join(root, "public/corpus/bible", name), "utf8"), {
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const { invokeFunction } = await app.ssrLoadModule("/src/api/localFunctions.js");
+  const repentance = await entities.StudyPlan.create({
+    topic: "Repentance, forgiveness, and remission of sins",
+    major_topic_id: "repentance-forgiveness",
+    status: "researching",
+    derivatives: "repents, repentes",
+  });
+  const result = await invokeFunction("research_topic", {
+    topic: "repent repentance forgive forgiveness remission sins confession mercy pardon",
+    plan_id: repentance.id,
+  });
+  assert.equal(result.error, undefined);
+  const passages = await entities.StudyVerse.listForPlan(repentance.id);
+  assert.equal(passages[0].reference, "Acts 2:37");
+  assert.match(passages[0].text, /pricked in their heart/);
+  assert.equal(passages[1].reference, "Acts 2:38");
+  assert.ok(!passages.some((row) => row.reference === "1 Kings 8:23"), "mercy alone is not a forgiveness passage");
+  const savedPlan = await entities.StudyPlan.get(repentance.id);
+  assert.equal(savedPlan.verse_count, passages.length);
+  assert.equal(savedPlan.derivatives, "");
+
+  const custom = await entities.StudyPlan.create({ topic: "Matthew 6:14-15" });
+  const customResult = await invokeFunction("research_topic", { topic: custom.topic, plan_id: custom.id });
+  assert.equal(customResult.error, undefined);
+  assert.deepEqual(customResult.verses.map((row) => row.reference), ["Matthew 6:14", "Matthew 6:15"]);
 } finally {
+  globalThis.fetch = originalFetch;
   await app.close();
 }
 

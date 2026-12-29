@@ -3,6 +3,7 @@ import { requireAdmin, requireUser } from "./localAuth";
 import { LOCAL_ASSISTANT_ATTESTATION, normalizeSource } from "@/lib/truthMandate";
 import {
   corpusCoverage,
+  extractReferencesFromQuestion,
   findReferencedPassages,
   KJV_TOPIC_ALIASES,
   matchesToResearchVerses,
@@ -15,7 +16,9 @@ import { recordAssistantLearning } from "@/lib/assistantLearn";
 import { buildAssistantAnswer, slimPassage } from "@/lib/assistantAnswer";
 import { askHistory } from "@/lib/assistantSafety";
 import { understandQuestion } from "@/lib/questionUnderstand";
+import { MAJOR_STUDY_TOPICS } from "@/data/majorStudyTopics";
 import { topicTermsFrom } from "@/lib/questionTopics";
+import { recordedWordForms } from "@/lib/wordFamilies";
 import { ARCHIVE_NOTICE, searchArchive } from "@/data/inAppArchive";
 import { cleanStudyWord, hasStoredLexicon, studyCardFromLexicon, versesFromMatches } from "@/lib/wordStudy";
 import { looksLikeAppShell } from "@/lib/fetchStoredText";
@@ -33,29 +36,35 @@ function fail(message) {
   return { error: message };
 }
 
-function studyTopicQueries(topic) {
-  const out = [];
-  const seen = new Set();
-  const add = (value, requirePhrase = false) => {
-    const q = String(value || "").trim();
-    const key = q.toLowerCase();
-    if (!q || seen.has(key)) return;
-    seen.add(key);
-    out.push({ q, requirePhrase });
+function studyTopicQueries(plan, topic) {
+  const preset = MAJOR_STUDY_TOPICS.find(({ id, title }) =>
+    plan.major_topic_id === id || plan.topic?.toLowerCase() === title.toLowerCase()
+  );
+  const references = preset?.keyPassages || extractReferencesFromQuestion(topic).map((ref) => ref.label).join("; ");
+  const subject = references && !preset
+    ? references.split("; ").reduce((value, ref) => value.replace(ref, " "), topic)
+    : topic;
+  const requiredTerms = preset ? [] : topicTermsFrom(subject).map(recordedWordForms);
+  const terms = preset?.searchTerms || [...new Set(requiredTerms.flat())];
+  return {
+    references,
+    queries: terms.map((q) => ({ q, exact: true, requirePhrase: /\s/.test(q) })),
+    requiredTerms,
   };
-  const terms = topicTermsFrom(topic);
-  if (terms.length) {
-    if (/\s/.test(String(topic || "").trim())) add(topic, true);
-    for (const term of terms) {
-      add(term);
-      for (const alias of KJV_TOPIC_ALIASES[String(term).toLowerCase()] || []) {
-        add(alias, /\s/.test(alias));
-      }
-    }
-  } else {
-    add(topic, /\s/.test(String(topic || "").trim()));
-  }
-  return out;
+}
+
+function studyHits(matches, requiredTerms) {
+  if (requiredTerms.length < 2) return matches;
+  return matches.filter((row) => {
+    const text = ` ${String(row.text || "").toLowerCase().replace(/[^a-z0-9]+/g, " ")} `;
+    return requiredTerms.every((forms) => forms.some((form) => text.includes(` ${form} `)));
+  });
+}
+
+function sortStudyHits(rows) {
+  return [...rows].sort((a, b) =>
+    Number(b.source === "canon") - Number(a.source === "canon") || (b.score || 0) - (a.score || 0)
+  );
 }
 
 const STUDY_SCRIPTURE_SOURCES = ["canon", "apocrypha"];
@@ -90,37 +99,29 @@ function uniqueMatchRows(rows) {
   return out;
 }
 
-function studyVerseRecords(verses, planId, ownerId, orderStart = 0) {
+function studyVerseRecords(verses) {
   return verses
     .map((v, i) => ({
-      plan_id: planId,
-      owner_id: ownerId,
       reference: String(v.reference || "").trim(),
       source: normalizeSource(v.source),
       text: String(v.text || "").trim(),
       book: String(v.book || "").trim(),
       chapter: v.chapter,
       verse: v.verse,
-      chronological_order: orderStart + i + 1,
+      chronological_order: i + 1,
       era: String(v.era || "").trim(),
       context_note: String(v.context_note || "").trim(),
     }))
     .filter((v) => v.reference && v.text);
 }
 
-function studySummary(topic, verses, { partial = false } = {}) {
-  const bySource = verses.reduce((counts, row) => {
-    const key = row.source || "stored text";
-    counts[key] = (counts[key] || 0) + 1;
-    return counts;
-  }, {});
-  const sourceSummary = Object.entries(bySource)
-    .map(([source, count]) => `${count} ${source}`)
-    .join("; ");
-  if (partial) {
-    return `Found ${verses.length} scripture passage${verses.length === 1 ? "" : "s"} so far${sourceSummary ? ` (${sourceSummary})` : ""}. Still reading the remaining stored texts and records…`;
-  }
-  return `Detailed study plan for “${topic}”: ${verses.length} matching passage${verses.length === 1 ? "" : "s"} quoted from all stored texts and records in this app${sourceSummary ? ` (${sourceSummary})` : ""}. No internet search and no paid AI. Read every passage in context before drawing a conclusion.`;
+function studySummary(verses) {
+  const scripture = verses.filter((row) => row.source === "canon").length;
+  const supporting = verses.length - scripture;
+  const parts = [];
+  if (scripture) parts.push(`${scripture} King James Bible passage${scripture === 1 ? "" : "s"}`);
+  if (supporting) parts.push(`${supporting} supporting passage${supporting === 1 ? "" : "s"}`);
+  return `${parts.join(" and ")} for this topic. Open a reference to read it in context.`;
 }
 
 async function research_topic({ topic, plan_id }) {
@@ -130,57 +131,56 @@ async function research_topic({ topic, plan_id }) {
   if (!planId) return fail("A study plan id is required.");
 
   const plan = await localEntities.StudyPlan.get(planId);
-  const ownerId = plan?.created_by_id || "";
-  const queries = studyTopicQueries(t);
+  const { references, queries, requiredTerms } = studyTopicQueries(plan, t);
 
   try {
-    // Save scripture hits first so the plan is useful while the extended corpus loads.
+    const keyPassages = references ? await findReferencedPassages(references, { sources: ["canon"] }) : [];
+    const searchOptions = { limit: Infinity, mustHitAll: false };
     const scriptureFound = await searchCorpusMany(queries, {
-      limit: Infinity,
+      ...searchOptions,
       sources: STUDY_SCRIPTURE_SOURCES,
-      mustHitAll: false,
       clipLong: false,
       preferCanon: true,
     });
-    const scriptureVerses = matchesToResearchVerses(scriptureFound.matches);
+    const scripture = uniqueMatchRows([...keyPassages, ...sortStudyHits(studyHits(scriptureFound.matches, requiredTerms))]);
+    const scriptureVerses = studyVerseRecords(matchesToResearchVerses(scripture));
     if (scriptureVerses.length) {
-      await localEntities.StudyVerse.replaceForPlan(planId, studyVerseRecords(scriptureVerses, planId, ownerId));
+      await localEntities.StudyVerse.replaceForPlan(planId, scriptureVerses);
       await localEntities.StudyPlan.update(planId, {
         verse_count: scriptureVerses.length,
-        description: studySummary(t, scriptureVerses, { partial: true }),
-        derivatives: (scriptureFound.forms || []).join(", "),
+        description: "",
+        derivatives: "",
       });
       await yieldToBrowser();
     }
 
     const extendedFound = await searchCorpusMany(queries, {
-      limit: Infinity,
+      ...searchOptions,
       sources: STUDY_EXTENDED_SOURCES,
-      mustHitAll: false,
       clipLong: true,
     });
-    const merged = uniqueMatchRows([...(scriptureFound.matches || []), ...(extendedFound.matches || [])]);
-    const verses = matchesToResearchVerses(merged);
-    const derivatives = [...new Set([...(scriptureFound.forms || []), ...(extendedFound.forms || [])])];
-
+    const merged = uniqueMatchRows([...scripture, ...sortStudyHits(studyHits(extendedFound.matches, requiredTerms))]);
+    const verses = studyVerseRecords(matchesToResearchVerses(merged));
     if (!verses.length) {
       await localEntities.StudyPlan.update(planId, {
         status: "failed",
-        description: `No stored Bible verse, manuscript passage, public record, or in-app archive text contains “${t}”. Try a different word or spelling.`,
+        verse_count: 0,
+        derivatives: "",
+        description: `No stored passages matched “${plan.topic || t}”. Try a more specific topic or a Bible reference.`,
       });
       return fail("No matching passages were found in the texts.");
     }
 
-    await localEntities.StudyVerse.replaceForPlan(planId, studyVerseRecords(verses, planId, ownerId));
-    const summary = studySummary(t, verses);
+    await localEntities.StudyVerse.replaceForPlan(planId, verses);
+    const summary = studySummary(verses);
     await localEntities.StudyPlan.update(planId, {
       status: "complete",
       verse_count: verses.length,
-      description: summary,
-      derivatives: derivatives.join(", "),
+      description: "",
+      derivatives: "",
     });
 
-    return { verses, summary, derivatives };
+    return { verses, summary };
   } catch (error) {
     const message = error?.message || "The plan could not be researched. Try again.";
     await localEntities.StudyPlan.update(planId, { status: "failed", description: message }).catch(() => {});
