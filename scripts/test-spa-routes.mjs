@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { serveSpaIndex, shouldServeSpa } from "../src/lib/spaRoutes.js";
+import { onRequest as openNotebook } from "../functions/notebook.js";
+import { onRequest as openPlan } from "../functions/plan/[planId].js";
 
 assert.equal(shouldServeSpa("/login"), true);
 assert.equal(shouldServeSpa("/owner"), true);
@@ -38,5 +40,18 @@ const res = await serveSpaIndex(assets, "https://thetruth.currentflowconsulting.
 assert.equal(res.status, 200);
 assert.match(await res.text(), /The Truth/);
 assert.match(res.headers.get("content-type"), /text\/html/);
+
+for (const [path, onRequest] of [
+  ["/notebook", openNotebook],
+  ["/plan/studyplan-example", openPlan],
+]) {
+  const response = await onRequest({
+    request: new Request(`https://thetruth.currentflowconsulting.org${path}`),
+    env: { ASSETS: assets },
+    next: () => new Response("Not found", { status: 404 }),
+  });
+  assert.equal(response.status, 200, path);
+  assert.equal(await response.text(), html, path);
+}
 
 console.log("spa routes ok");
