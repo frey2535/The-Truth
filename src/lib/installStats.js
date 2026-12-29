@@ -1,3 +1,4 @@
+import { IS_IOS_APP } from "@/lib/iosBuild";
 import { metricsApiOrigin } from "@/lib/appOrigin";
 import { detectInstallSource } from "@/lib/installDisplay";
 import { getInstallPlatform, isStandaloneDisplay } from "@/lib/pwa";
@@ -144,7 +145,7 @@ function markReported() {
 }
 
 export async function reportAppInstall(source = "standalone") {
-  if (typeof window === "undefined") return { recorded: false };
+  if (IS_IOS_APP || typeof window === "undefined") return { recorded: false };
   const device = installDeviceId();
   if (!device) return { recorded: false };
   const payload = {
@@ -178,7 +179,7 @@ async function flushPendingInstall() {
 }
 
 export function watchInstallMetrics() {
-  if (typeof window === "undefined" || window.__truthInstallMetrics) return;
+  if (IS_IOS_APP || typeof window === "undefined" || window.__truthInstallMetrics) return;
   window.__truthInstallMetrics = true;
 
   const report = (source) => {

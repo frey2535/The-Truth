@@ -1,0 +1,8 @@
+{
+  "appId": "com.currentflow.thetruth",
+  "appName": "The Truth",
+  "webDir": "dist-ios",
+  "ios": {
+    "contentInset": "never"
+  }
+}

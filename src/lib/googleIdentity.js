@@ -1,3 +1,4 @@
+import { IS_IOS_APP } from "@/lib/iosBuild";
 import { publishedApiOrigin } from "@/lib/appOrigin";
 import { loginUrl } from "@/lib/publicUrl";
 import { isStandaloneDisplay } from "@/lib/pwa";
@@ -20,6 +21,7 @@ export function getGoogleClientId() {
 }
 
 export async function resolveGoogleClientId() {
+  if (IS_IOS_APP) return "";
   if (cachedClientId) return cachedClientId;
   const fromBuild = normalizeClientId(import.meta.env.VITE_GOOGLE_CLIENT_ID);
   if (fromBuild) {
