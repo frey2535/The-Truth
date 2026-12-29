@@ -51,6 +51,8 @@
   },
   "dependencies": {
     "@bjorn3/browser_wasi_shim": "0.4.2",
+    "@capacitor/core": "8.6.3",
+    "@capacitor/ios": "8.6.3",
     "@echogarden/flite-wasi": "0.1.1",
     "@hello-pangea/dnd": "^17.0.0",
     "@hookform/resolvers": "^4.1.2",
