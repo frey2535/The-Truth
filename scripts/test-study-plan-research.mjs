@@ -7,6 +7,7 @@ import { MAJOR_STUDY_TOPICS } from "../src/data/majorStudyTopics.js";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { createServer } from "vite";
+import { IDBFactory } from "fake-indexeddb";
 import { candidateIndexes, indexCorpusRows } from "../src/lib/corpusIndex.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -20,7 +21,7 @@ const planView = readFileSync(join(root, "src/pages/StudyPlanView.jsx"), "utf8")
 assert.match(planView, /PAGE_SIZE/);
 assert.match(planView, /Further passages/);
 assert.match(planView, /runStudyResearch/);
-assert.match(planView, /deleteMatching/);
+assert.match(planView, /StudyPlan\.delete/);
 assert.match(planView, /setInterval\(loadAll, 1200\)/);
 
 const myStudy = readFileSync(join(root, "src/pages/MyStudy.jsx"), "utf8");
@@ -125,13 +126,14 @@ globalThis.window = {
     removeItem: (key) => entries.delete(key),
   },
 };
-const app = await createServer({
+const createTestServer = () => createServer({
   configFile: false,
   optimizeDeps: { noDiscovery: true, include: [] },
   resolve: { alias: { "@": join(root, "src") } },
   server: { middlewareMode: true, hmr: false, watch: null },
   appType: "custom",
 });
+const app = await createTestServer();
 const originalFetch = globalThis.fetch;
 try {
   const { localEntities: entities } = await app.ssrLoadModule("/src/api/localEntities.js");
@@ -190,6 +192,64 @@ try {
 } finally {
   globalThis.fetch = originalFetch;
   await app.close();
+}
+
+const dbKey = "searchingfortruth_db_v1";
+const db = JSON.parse(entries.get(dbKey));
+const [first, second] = db.entities.StudyPlan;
+db.entities.Note.push({ id: "existing-note", text: "Preserve this note." });
+entries.set(dbKey, JSON.stringify(db));
+const legacySnapshot = entries.get(dbKey);
+window.localStorage.setItem = (key, value) => {
+  if (key === dbKey) throw new DOMException("Storage is full", "QuotaExceededError");
+  entries.set(key, String(value));
+};
+
+globalThis.indexedDB = new IDBFactory();
+await new Promise((resolve, reject) => {
+  const opening = indexedDB.open("searchingfortruth_study_passages", 1);
+  opening.onupgradeneeded = () => {
+    opening.result.createObjectStore("plans").put([
+      { reference: "Saved in version 1", owner_id: first.created_by_id, chronological_order: 1 },
+    ], first.id);
+  };
+  opening.onsuccess = () => {
+    opening.result.close();
+    resolve();
+  };
+  opening.onerror = () => reject(opening.error);
+});
+const acceptingPlans = await createTestServer();
+let newPlan;
+try {
+  const { localEntities: entities } = await acceptingPlans.ssrLoadModule("/src/api/localEntities.js");
+  assert.equal((await entities.StudyVerse.listForPlan(first.id))[0].reference, "Saved in version 1");
+  assert.equal((await entities.StudyVerse.listForPlan(second.id))[0].reference, "Unrelated passage");
+  newPlan = await entities.StudyPlan.create({ topic: "New plan at the localStorage limit", status: "researching" });
+  await entities.StudyVerse.replaceForPlan(newPlan.id, [{ reference: "John 3:16", chronological_order: 1 }]);
+  await Promise.all([
+    entities.StudyPlan.update(newPlan.id, { status: "complete" }),
+    entities.StudyPlan.update(newPlan.id, { verse_count: 1 }),
+  ]);
+  await entities.StudyPlan.delete(first.id);
+  await assert.rejects(entities.StudyVerse.replaceForPlan(first.id, []), { status: 404 });
+  assert.equal(entries.get(dbKey), legacySnapshot, "a rejected localStorage write leaves the original data intact");
+} finally {
+  await acceptingPlans.close();
+}
+
+const reopened = await createTestServer();
+try {
+  const { localEntities: entities } = await reopened.ssrLoadModule("/src/api/localEntities.js");
+  await assert.rejects(entities.StudyPlan.get(first.id), { status: 404 });
+  const restored = await entities.StudyPlan.get(newPlan.id);
+  assert.equal(restored.status, "complete");
+  assert.equal(restored.verse_count, 1);
+  assert.equal((await entities.StudyVerse.listForPlan(newPlan.id))[0].reference, "John 3:16");
+  assert.equal((await entities.StudyVerse.listForPlan(second.id))[0].reference, "Unrelated passage");
+} finally {
+  await reopened.close();
+  delete globalThis.indexedDB;
   delete globalThis.window;
 }
 
